@@ -1,0 +1,319 @@
+% LLM course project (A. Allauzen, P. Caillon), paper n. 33. Build: latexmk -pdf main.tex
+% 6 pages max, AI usage section mandatory. Every number comes from results/eval.jsonl
+% (written by src/eval_sweep.py; figures by src/plot_results.py).
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.4em}
+\setlength{\parindent}{0pt}
+\graphicspath{{figures/}}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+\newcommand{\file}[1]{\texttt{\small #1}}
+
+\title{\vspace{-1.5em}\textbf{Asking a Decision Transformer for more}\\[0.3em]
+\large A reading and a small reproduction of \emph{Decision Transformer: Reinforcement Learning via
+Sequence Modeling} (Chen et al., 2021)}
+\author{Nicodeme Gorge \quad Jean Groeninger \quad Noé Mosca \quad Manel Wafra\\[0.2em]
+\small LLM course, Master IASD --- paper n\textsuperscript{o} 33 \quad
+\small\url{https://github.com/JeanGrng/decision-transformer-hopper}}
+\date{\vspace{-1.5em}}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\section{Why this paper, and our question}
+
+The Decision Transformer (DT) takes the recipe of language models and applies it to reinforcement
+learning (RL). A trajectory is written as a sequence of tokens, a GPT is trained to predict the next
+action, and the agent is controlled with a ``prompt'': the return we want it to obtain. No value
+function, no Bellman equation, no policy gradient. The paper reports that this simple model matches
+or beats dedicated offline RL algorithms on Atari, on MuJoCo locomotion (D4RL) and on a
+long-horizon credit-assignment task.
+
+We chose it because it sits exactly between the two topics of our year: it asks whether the tool
+that works for text also works for decisions. The idea that attracted us most is also the one that
+made us suspicious: \emph{if the model is conditioned on the return, can we simply ask it for a
+higher return than anything in the data?} An LLM does not become a better writer when we write
+``please write like a genius'' in the prompt. Does a DT become a better agent when we ask for more?
+
+So our project asks two questions, on one environment (Hopper):
+\begin{enumerate}\setlength{\itemsep}{0pt}
+\item Does the DT \textbf{obey} the requested return, including above the best return in the data?
+\item Can any method trained on the same data \textbf{beat the data}? We compare the DT with plain
+behaviour cloning and with TD3+BC, an offline version of Q-learning, the off-policy method of our
+RL course.
+\end{enumerate}
+
+% =====================================================================
+\section{The paper in one page}
+
+\textbf{Setting.} Offline RL: we are given a fixed dataset of trajectories collected by some
+policies, and we must learn a policy without interacting with the environment. The difficulty is
+that the learned policy will visit states and take actions that are not in the data.
+
+\textbf{Model (§3).} Each timestep $t$ gives three tokens: the return-to-go
+$\hat R_t=\sum_{t'\ge t} r_{t'}$ (the reward still to be collected until the end of the episode),
+the state $s_t$ and the action $a_t$. Each modality has its own linear embedding, and a learned
+embedding of the timestep is added to the three tokens of a step. The sequence of the last $K$ steps
+($3K$ tokens) goes through a causal GPT, and the action $a_t$ is read at the output of the state
+token $s_t$, so the model sees $(\hat R_1,s_1,a_1,\dots,\hat R_t,s_t)$ when it predicts $a_t$.
+Training is supervised: mean squared error between predicted and dataset actions, on random
+windows of the data.
+
+\textbf{Control by the return (Algorithm 1).} At test time, the first return-to-go token is the
+return we want (e.g.\ 3600 on Hopper). After each step, the reward obtained is subtracted, so the
+token always says ``this is what is left to collect''. The return plays the role of the prompt.
+
+\textbf{Claims.} (i) DT matches or beats CQL, the main offline RL baseline, on Atari and D4RL
+(Tables 1--2). (ii) The return obtained follows the return requested, and on some Atari games
+it even goes above the best episode of the data (§5.2, Fig.~4). (iii) DT is close to behaviour
+cloning on the best X\,\% of the data, without having to choose X (§5.1). (iv) A longer context
+helps (§5.3). (v) DT solves a sparse-reward Key-to-Door task where TD learning fails, because it
+does not need to propagate values step by step (§5.4). (vi) It needs no pessimism or
+regularisation, because it never optimises a learned value function (§5.7).
+
+\textbf{What we liked.} The reframing is genuinely elegant: ``which action leads to a high return''
+becomes ``which action did an agent take, when it was about to obtain this return''. Everything
+hard in RL (bootstrapping, the deadly triad, overestimation of unseen actions) disappears from the
+training loss. The paper is also very well written, and §5 asks the right questions about its own
+method. Argument (v) is convincing: hindsight return labels do solve credit assignment over long
+horizons.
+
+% =====================================================================
+\section{Our implementation}
+
+We wrote everything from scratch in PyTorch (\file{src/}, about 460 lines for the DT part, with
+tests): data loading and windows (\file{data.py}), the model (\file{model.py}), training
+(\file{train.py}) and the return-conditioned evaluation loop (\file{evaluate.py}). We followed §3,
+Algorithm 1 and the hyper-parameters of Appendix A.2.1 (Table 9): 3 layers, 1 head, width 128,
+context $K=20$, dropout 0.1, AdamW with learning rate $10^{-4}$, batch 64, gradient clipping 0.25,
+return-to-go divided by 1000, target return 3600. The model has 0.73\,M parameters.
+
+\textbf{Differences with the paper.} D4RL is no longer maintained, so we used its successor,
+Minari, with Hopper-v5. Minari offers \texttt{simple}, \texttt{medium} and \texttt{expert}
+datasets ($\approx$1\,M steps each) but not the \texttt{medium-replay} data of the paper's Fig.~4.
+Our returns are therefore not comparable with the paper's tables. We train for $5\cdot10^4$
+gradient steps instead of $10^5$ (24 minutes on a laptop GPU); we checked $10^5$ separately (§5).
+
+\textbf{Checks.} Unit tests check causality (changing a future token does not change past
+predictions), that padding is ignored, and that the model can fit a small dataset. On the data,
+the DT predicts the actions \emph{better} than behaviour cloning (mean squared error 0.046 vs
+0.055 on \texttt{medium}), so the training itself works.
+
+\textbf{Baselines.} \emph{Behaviour cloning (BC)}: an MLP (256-256) regressing the action from
+the current state, the paper's own baseline. \emph{TD3+BC} \cite{fujimoto2021}: the
+strongest simple offline RL baseline of its time, published the same year as DT and absent from
+the paper. Hyper-parameters are those of its paper, $10^6$ steps.
+
+\textbf{TD3+BC, seen from our RL course.} Q-learning learns $q_\star$ for \emph{discrete}
+actions by applying the Bellman operator $T_+$ on samples, with the target
+$X_t+\gamma\max_{a}Q(S_{t+1},a)$; DQN replaces the table by a network, regresses towards a target
+computed with a frozen copy of it, and reuses past transitions from a replay buffer. TD3+BC keeps
+this structure and changes three things. \emph{(i) Continuous actions}: the $\max$ over a
+continuous action cannot be computed, so a second network, the actor $\pi(s)$, learns to propose
+the best action by gradient ascent on $Q(s,\pi(s))$, and the target becomes
+$X_t+\gamma\,Q'(S_{t+1},\pi'(S_{t+1}))$: an actor-critic with a deterministic actor.
+\emph{(ii) Against overestimation} (the $\max$ of noisy estimates is biased upwards, and the actor
+makes it worse by seeking the errors): two critics and the minimum of the two in the target, a
+small noise on the target action, target networks that move slowly instead of DQN's frozen
+phases. \emph{(iii) Offline}: the replay buffer is the fixed dataset and the agent never
+interacts. The convergence of Q-learning needs every pair $(s,a)$ to be visited infinitely
+often; offline this is false by construction, and the actor goes exactly to the actions never
+seen, whose Q-values nobody corrects. The fix is one term in the actor's loss,
+$-\lambda\,Q(s,\pi(s)) + \|\pi(s)-a\|^2$ with $\lambda = 2.5/\overline{|Q|}$, which keeps the
+actor close to the data's actions: TD3+BC is Q-learning held on a leash by behaviour cloning.
+
+\textbf{Protocol.} Two datasets: \texttt{medium} (one policy, 1327 episodes, mean return 2818,
+best 3909) and \texttt{mix} = \texttt{simple}+\texttt{medium}+\texttt{expert} (4365 episodes, mean
+2557, best 4376). Three seeds per method and dataset. Each checkpoint is evaluated on 10 episodes,
+with the same environment seeds for all models. A reported number is the mean over seeds of the
+mean over the \emph{last three checkpoints}; $\pm$ is the standard deviation across seeds. We
+average over checkpoints because a single DT checkpoint turned out to be very unreliable (§5).
+
+% =====================================================================
+\section{Results}
+
+\subsection{Does the DT obey the requested return?}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{conditioning.pdf}
+\vspace{-1.6em}
+\caption{DT conditioned on target returns from 500 to 6000. Left: return obtained. Right: reward
+per step (the return divided by the episode length, essentially the forward speed); grey lines:
+speed of the three policies that generated the data. Three seeds, last three checkpoints, 10
+episodes each; bands: $\pm$ one standard deviation across seeds.}
+\label{fig:cond}
+\end{figure}
+
+Figure~\ref{fig:cond} gives three answers.
+
+\textbf{On \texttt{medium}, the target is ignored.} From 500 to 6000, the agent obtains the same
+return ($\approx$2950) at the same speed. This is not a failure of the model: all episodes come
+from one policy, so the return-to-go tells nothing about which action to take. The paper's Fig.~4
+uses \texttt{medium-replay}, a replay buffer with a wide range of returns.
+
+\textbf{On \texttt{mix}, the DT obeys in speed, not in return.} Asking for more makes the agent
+run faster, monotonically: from the speed of the \texttt{simple} data (3.2 reward per step) to
+above the speed of the \texttt{medium} data (3.9). But the faster it runs, the earlier it falls:
+77\,\% of the episodes reach the 1000 steps at target 1500, only 24\,\% at target 5000. The return
+therefore increases up to target 2000 (2919) and then \emph{decreases}. In the data, a high return
+means ``run fast \emph{and} do not fall''. The model has learned the first part, which is visible
+in every step, and not the second, which is a property of the whole episode.
+
+\textbf{Asking for more than the data does not work.} Targets 5000 and 6000, above the best episode
+(4376), give $\approx$2000, below behaviour cloning. At the other end, target 500 makes the agent
+fall early: in the data, the only way to get a low return is a short episode.
+
+\subsection{Can anything beat the data?}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[c]{0.5\textwidth}
+\includegraphics[width=\linewidth]{comparison.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.47\textwidth}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & \texttt{medium} & \texttt{mix}\\
+\midrule
+data, mean episode & 2818 & 2557\\
+data, best episode & 3909 & 4376\\
+\midrule
+behaviour cloning & 3557 $\pm$ 15 & 3177 $\pm$ 39\\
+DT (target 3600) & 2919 $\pm$ 445 & 2293 $\pm$ 315\\
+TD3+BC & 3582 $\pm$ 19 & 3353 $\pm$ 212\\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\caption{Return on Hopper, three seeds (dots), mean over the last three checkpoints.}
+\label{fig:comp}
+\end{figure}
+
+Figure~\ref{fig:comp} compares the three methods.
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{Nobody beats the best episode of the data}, and nobody trained on \texttt{mix}
+reaches the mean of the \texttt{expert} episodes (3858).
+\item \textbf{Behaviour cloning beats the \emph{mean} of its data} on both datasets. The policies
+that generated the data are stochastic and often fall (48\,\% of the \texttt{medium} episodes).
+The clone plays their average action, without the noise, and never falls on \texttt{medium}.
+\item \textbf{TD3+BC is not clearly better than behaviour cloning}: equal on \texttt{medium},
+$+176$ on \texttt{mix} with a standard deviation of 212 across seeds. The Bellman backups bring no
+clear gain here, at 100 times the training cost (85 minutes vs 1 minute).
+\item \textbf{The DT is the weakest and the least stable method.} Even with its best target on
+\texttt{mix} (2000), it stays below behaviour cloning.
+\end{itemize}
+
+% =====================================================================
+\section{The DT is unstable, and we do not know why}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{curves.pdf}
+\vspace{-1.6em}
+\caption{Return during training (mean over three seeds, band: $\pm$ one standard deviation;
+dashed lines: mean and best episode of the data). The DT (target 3600) jumps between checkpoints.}
+\label{fig:curves}
+\end{figure}
+
+Figure~\ref{fig:curves} shows what the averages hide. A DT checkpoint is either good (its 10
+episodes last 1000 steps, $\approx$3550 on \texttt{medium}, as good as BC) or bad (they all fall
+around step 350--450), and this flips from one checkpoint to the next until the end of training.
+For example, the last six checkpoints of one seed give 3450, 1394, 3602, 2730, 1437, 3301.
+Behaviour cloning and TD3+BC are stable on \texttt{medium}. What we checked:
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{Not the conditioning}: a checkpoint that falls falls at the same step whatever the
+target, from 500 to 6000.
+\item \textbf{Not a failure to learn}: the DT fits the data's actions better than BC (§3).
+\item \textbf{Not the training length}: one run of $10^5$ steps, as in the paper, still alternates
+between 10/10 and 5/10 full episodes up to the end (last three checkpoints: 3600, 3510, 2889).
+\item \textbf{Not the history}: our first hypothesis was that the DT relies on its own past actions,
+noisy in the data and noise-free at test time. With $K=1$ (no history at all), it is just as
+unstable and a bit worse (2477 $\pm$ 192 vs 2919 $\pm$ 445), consistent with §5.3 of the paper.
+\end{itemize}
+The falls happen where the data's falls happen (581 of the 641 falls of \texttt{medium} are
+between steps 300 and 600), so the DT seems to imitate a fragile phase of the data policy that BC
+smooths out. What still differs from BC is the return and timestep inputs, the architecture and the
+optimisation (batch 64, dropout); we did not separate these. Note also that the 10 evaluation
+episodes of a checkpoint are almost identical (deterministic dynamics, tiny initial noise), so
+``10 episodes'' is close to one sample: a result reported at a single checkpoint, as is common, can
+be very lucky or very unlucky.
+
+% =====================================================================
+\section{Our opinion}
+
+\textbf{Are we convinced?} By the idea, yes; by the claim of being an RL algorithm, not really.
+Our results and the paper's own tables point to the same reading: the DT is a very good
+\emph{imitation} model with a knob that selects which part of the data to imitate. It does not
+improve on the data.
+\begin{itemize}\setlength{\itemsep}{0.1em}
+\item \textbf{The paper says it itself, quietly.} On D4RL Hopper-medium, DT gets 67.6 and BC 63.9
+(Table 2); behaviour cloning on the best 10\,\% of the data gets 65.9 (Table 3). The large gains
+are on \texttt{medium-replay}, where plain BC is fed bad episodes; filtering them out recovers most
+of the gap. Later work showed that a simple MLP conditioned on the return matches the DT
+\cite{emmons2022}: the transformer is not what matters.
+\item \textbf{The return is a weak prompt.} It is one number about the whole future, and the model
+can only associate it with what correlates with it locally. On Hopper it learned ``high return
+$=$ run fast'', and running fast without the skill to stay up makes it fall (Fig.~\ref{fig:cond}).
+This is the LLM lesson again: the prompt selects a behaviour that exists in the training
+distribution, it does not create a better one. The ``extrapolation'' of §5.2 is one Atari game
+(Seaquest); in the three locomotion panels of the paper's own Fig.~4, the return flattens out at
+or below the best episode of the data, as ours does. To be fair, on Hopper \texttt{medium-replay}
+the paper's DT follows the target much better than ours does on \texttt{mix}: a replay buffer
+contains every level of skill, while our mix has three clusters.
+\item \textbf{Deterministic environments only.} The locomotion tasks have deterministic dynamics,
+and the paper never studies an environment where chance matters. Conditioning
+on a high return then means conditioning on good actions. In a stochastic environment it can mean
+conditioning on luck: the episodes with a high return are partly those where the dice were good,
+and imitating their actions does not reproduce the dice \cite{paster2022}. We see a mild version
+of this: in \texttt{medium}, what separates a high from a low return is mostly \emph{when} the
+stochastic data policy falls. The paper's conclusion mentions return distributions for stochastic
+settings, but no experiment tests it.
+\item \textbf{No stitching.} A DT cannot combine the first half of one episode with the second half
+of another, which is precisely what dynamic programming does well; return-conditioned imitation
+works when the data contain good full episodes \cite{brandfonbrener2022}.
+\item \textbf{Missing experiments.} A strong behaviour-regularised baseline such as TD3+BC; the
+variance across checkpoints, not only across seeds; the compute cost (our DT takes 24 minutes
+where BC takes 1, for a worse result); and a stochastic environment.
+\end{itemize}
+
+\textbf{What we take away.} The idea that survives is the one of §5.4: hindsight labels (``this
+action was followed by a return of $R$'') turn a credit-assignment problem into a supervised one,
+and transformers are good at supervised sequence problems. That makes it a strong idea for long,
+sparse, deterministic tasks, and a reason why the paper started a whole line of work on
+``RL as sequence modelling''. But a reward knob is not a reasoning engine: beating the data needs
+some mechanism that compares actions (a value function, a search, or online data), and the DT,
+like a language model prompted for ``better'', has none.
+
+\textbf{Limits of our study.} One environment, Minari instead of D4RL, three seeds, a training
+budget of $5\cdot10^4$ steps (with one check at $10^5$), and an instability we could not explain.
+Our TD3+BC and BC were not tuned. These are reasons to be careful about the size of the gaps, not
+about their direction, which is the same on both datasets.
+
+% =====================================================================
+\section*{Use of AI assistants}
+\todo{To be written by Jean.}
+
+% =====================================================================
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}\small
+\bibitem{chen2021} L.~Chen, K.~Lu, A.~Rajeswaran et al. Decision Transformer: reinforcement
+learning via sequence modeling. \emph{NeurIPS}, 2021.
+\bibitem{fujimoto2021} S.~Fujimoto and S.~Gu. A minimalist approach to offline reinforcement
+learning. \emph{NeurIPS}, 2021.
+\bibitem{emmons2022} S.~Emmons, B.~Eysenbach, I.~Kostrikov and S.~Levine. RvS: what is essential
+for offline RL via supervised learning? \emph{ICLR}, 2022.
+\bibitem{paster2022} K.~Paster, S.~McIlraith and J.~Ba. You can't count on luck: why decision
+transformers and RvS fail in stochastic environments. \emph{NeurIPS}, 2022.
+\bibitem{brandfonbrener2022} D.~Brandfonbrener, A.~Bietti, J.~Buckman, R.~Laroche and J.~Bruna.
+When does return-conditioned supervised learning work for offline reinforcement learning?
+\emph{NeurIPS}, 2022.
+\end{thebibliography}
+
+\end{document}

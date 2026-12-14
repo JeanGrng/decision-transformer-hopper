@@ -1,0 +1,215 @@
+% LLM course project, paper n. 33 (Decision Transformer). Talk: 10 minutes, 16/12/2026.
+% Build: latexmk -pdf slides.tex. Figures: ../report/figures (src/plot_results.py) and
+% figures/ (stills of the videos, src/make_videos.py).
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+
+% ---- plain theme: white page, one accent colour, assertion titles
+\definecolor{ink}{HTML}{1F2933}
+\definecolor{accent}{HTML}{2F4486}
+\definecolor{warm}{HTML}{B03A2E}
+\definecolor{muted}{HTML}{7B8794}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{structure}{fg=accent}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{frametitle}{\vspace{0.6em}\insertframetitle\par\vspace{-0.2em}}
+\setbeamertemplate{footline}{\hfill{\color{muted}\scriptsize\insertframenumber\hspace{1.2em}}\vspace{0.8em}}
+\setbeamertemplate{itemize items}{\color{accent}\textbullet}
+\newcommand{\key}[1]{\textcolor{accent}{\textbf{#1}}}
+\newcommand{\bad}[1]{\textcolor{warm}{\textbf{#1}}}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+\graphicspath{{../report/figures/}{figures/}}
+
+\begin{document}
+
+% ------------------------------------------------------------------ 0
+\begin{frame}[plain]
+\vspace{2.5em}
+{\Huge\bfseries Asking a Decision Transformer\\[0.2em] for more\par}
+\vspace{0.8em}
+{\Large\color{accent} Return-conditioned imitation on Hopper:\\ what the prompt can and cannot do\par}
+\vspace{2.5em}
+{\color{muted} Nicodeme Gorge \quad Jean Groeninger \quad Noé Mosca \quad Manel Wafra\\[0.3em]
+LLM course --- paper 33: Chen et al., \emph{Decision Transformer}, NeurIPS 2021 \quad·\quad 16 December 2026}
+\end{frame}
+
+% ------------------------------------------------------------------ 1
+\begin{frame}{A GPT that plays: the desired return is the prompt}
+\centering
+\begin{tikzpicture}[tok/.style={draw, rounded corners=2pt, minimum width=0.95cm, minimum height=0.6cm, font=\small},
+                    x=1.05cm]
+\foreach \i/\lab/\c in {0/{$\hat R_1$}/accent, 1/{$s_1$}/ink, 2/{$a_1$}/ink, 3/{$\hat R_2$}/accent, 4/{$s_2$}/ink, 5/{$a_2$}/ink, 7/{$\hat R_t$}/accent, 8/{$s_t$}/ink}
+  \node[tok, draw=\c, text=\c] (t\i) at (\i,0) {\lab};
+\node at (6,0) {$\cdots$};
+\node[draw=muted, fill=muted!10, rounded corners=3pt, minimum width=9.9cm, minimum height=0.8cm] (gpt) at (4,1.25) {causal transformer (GPT), 3 layers};
+\foreach \i in {0,1,2,3,4,5,7,8} \draw[->, muted] (t\i) -- (t\i |- gpt.south);
+\node[tok, draw=warm, text=warm] (a) at (8,2.5) {$a_t$};
+\draw[->, warm, thick] (gpt.north -| a) -- (a);
+\end{tikzpicture}
+
+\vspace{0.8em}
+\begin{columns}[t]
+\begin{column}{0.47\textwidth}
+\textbf{Training}: predict the action of the data (squared error), like next-token prediction.\\[0.3em]
+$\hat R_t$ = reward \emph{still to come} in the episode.
+\end{column}
+\begin{column}{0.47\textwidth}
+\textbf{Playing}: write the return you want in $\hat R_1$, subtract each reward obtained.\\[0.3em]
+No value function, no Bellman equation.
+\end{column}
+\end{columns}
+
+\vspace{0.8em}
+\key{Our question: if the return is a prompt, can we just ask for more than the data?}
+\end{frame}
+
+% ------------------------------------------------------------------ 2
+\begin{frame}{The paper's claims}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\begin{enumerate}\setlength{\itemsep}{0.6em}
+\item Matches or beats offline RL (CQL) on Atari and MuJoCo.
+\item The return obtained \key{follows the return requested}, sometimes above the best of the data
+  (one Atari game).
+\item Close to cloning the best X\,\% of the data, without choosing X.
+\item Solves long-horizon credit assignment where TD learning fails.
+\end{enumerate}
+\end{column}
+\begin{column}{0.4\textwidth}
+\textbf{What we liked}\\[0.3em]
+``Which action leads to a high return?'' becomes ``which action did an agent take when it was about
+to get this return?''\\[0.4em]
+Everything hard in RL leaves the loss.
+\end{column}
+\end{columns}
+
+\vspace{1em}
+{\small\color{muted} Hypothesis to test: obtained $\approx$ requested, and higher requests give better agents.}
+\end{frame}
+
+% ------------------------------------------------------------------ 3
+\begin{frame}{Our setup: one robot, two datasets, three learners}
+\begin{columns}[c]
+\begin{column}{0.27\textwidth}
+\centering
+\includegraphics[width=\linewidth]{hopper.png}\\
+{\small Hopper: +1 per step alive, + speed; ends if it falls, or at 1000 steps}
+\end{column}
+\begin{column}{0.7\textwidth}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+data (Minari) & episodes & return: mean / best\\
+\midrule
+\texttt{medium}: one policy & 1327 & 2818 / 3909\\
+\texttt{mix}: simple + medium + expert & 4365 & 2557 / 4376\\
+\bottomrule
+\end{tabular}
+
+\bigskip
+\normalsize
+\textbf{DT}, our implementation, the paper's hyper-parameters\\
+\textbf{Behaviour cloning}: an MLP, state $\to$ action\\
+\textbf{TD3+BC}: offline Q-learning (our RL course), kept close to the data
+
+\bigskip
+\small\color{muted} 3 seeds, last 3 checkpoints $\times$ 10 episodes, same episodes for every model.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ 4
+\begin{frame}{With one policy in the data, the prompt is ignored}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\includegraphics[width=\linewidth]{conditioning_return.pdf}
+\end{column}
+\begin{column}{0.42\textwidth}
+\key{Blue}: trained on \texttt{medium}.\\
+Ask 500 or 6000: \key{$\approx$2950} either way.\\[0.6em]
+Not a bug: one policy, so the return carries no information about which action to take.\\[0.6em]
+\key{Orange}: trained on \texttt{mix}.\\
+Rises up to target 2000, then \bad{goes down}.\\
+Above the best of the data: \bad{$\approx$2000}.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ 5
+\begin{frame}{It obeys in speed, not in return}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\includegraphics[height=0.52\textheight]{conditioning_speed.pdf}
+\end{column}
+\begin{column}{0.47\textwidth}
+Higher target $\to$ \key{faster}, from the pace of the \texttt{simple} data to above that of \texttt{medium}.\\[0.5em]
+But episodes that last 1000 steps: \key{77\,\%} at target 1500, \bad{24\,\%} at 5000.\\[0.5em]
+In the data, high return = run fast \emph{and} stay up.\\
+It learned the part visible at every step.
+\end{column}
+\end{columns}
+
+\vspace{0.2em}
+\centering
+\includegraphics[height=0.2\textheight]{targets_mid.png}\\
+{\scriptsize\color{muted} Same model, same start, targets 500 / 1500 / 3600 / 6000 (video: \texttt{videos/mix\_dt\_targets.mp4})}
+\end{frame}
+
+% ------------------------------------------------------------------ 6
+\begin{frame}{Nobody beats the data, and plain cloning beats the DT}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\includegraphics[width=\linewidth]{comparison.pdf}
+\end{column}
+\begin{column}{0.45\textwidth}
+\textbf{Best episode of the data}: never reached.\\[0.5em]
+\textbf{Behaviour cloning} beats the data's \emph{mean}: it plays the average action, without the
+noise that makes the data policy fall.\\[0.5em]
+\textbf{TD3+BC} $\approx$ cloning: $+176 \pm 212$ on \texttt{mix}, for 100$\times$ the compute.\\[0.5em]
+\textbf{DT}: \bad{2919 $\pm$ 445} vs \key{3557 $\pm$ 15} on \texttt{medium}.
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ 7
+\begin{frame}{The DT flips between ``stands'' and ``falls'', and we do not know why}
+\centering
+\includegraphics[width=0.85\textwidth]{curves.pdf}
+
+\vspace{0.1em}
+\begin{columns}[t]
+\begin{column}{0.48\textwidth}
+\small One seed, last 6 checkpoints: 3450, \bad{1394}, 3602, 2730, \bad{1437}, 3301.\\
+Falls around step 400, where the data's falls are.
+\end{column}
+\begin{column}{0.48\textwidth}
+\small Ruled out: \key{the target} (same fall for 500 and 6000), \key{learning} (fits the data better
+than cloning), \key{training length} ($10^5$ steps), \key{history} ($K=1$: as unstable).
+\end{column}
+\end{columns}
+\end{frame}
+
+% ------------------------------------------------------------------ 8
+\begin{frame}{What we learned}
+\vspace{0.4em}
+\begin{enumerate}\setlength{\itemsep}{0.9em}
+\item The return is \key{a prompt that selects a behaviour of the data}, not a goal: it moved the
+  speed, not the outcome, and never above the data.
+\item The DT is \key{imitation with a knob}. The paper says it quietly: on Hopper-medium, DT 67.6, cloning
+  the best 10\,\% 65.9, cloning everything 63.9.
+\item Beating the data needs something that \key{compares actions} (values, search, online data).
+  Like an LLM asked to ``be better'', the DT has none.
+\end{enumerate}
+
+\vspace{0.8em}
+{\small\color{muted} Not tested by the paper: stochastic environments (a high return can be luck), stitching
+episodes, variance across checkpoints. Limits of ours: one environment, Minari instead of D4RL, 3 seeds.}
+\end{frame}
+
+\end{document}

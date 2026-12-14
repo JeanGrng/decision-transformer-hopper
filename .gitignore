@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+# Data and weights
+data/
+checkpoints/
+wandb/
+runs/
+# LaTeX
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+results/
+# Videos of the agents (regenerate with src/make_videos.py)
+videos/
+*.nav
+*.snm
+*.vrb
+*.toc
